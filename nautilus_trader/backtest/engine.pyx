@@ -1582,25 +1582,27 @@ cdef class BacktestEngine:
                     raw_handlers = self._advance_time(data.ts_init)
                     raw_handlers_count = raw_handlers.len
 
-                # Process data through exchange
+                # Process data through exchange (run_iterate=False defers iterate
+                # to _process_and_settle_venues so newly submitted orders can fill
+                # on the same timestamp)
                 if isinstance(data, Instrument):
                     exchange = self._venues[data.id.venue]
                     exchange.update_instrument(data)
                 elif isinstance(data, OrderBookDelta):
                     exchange = self._venues[data.instrument_id.venue]
-                    exchange.process_order_book_delta(data)
+                    exchange.process_order_book_delta(data, run_iterate=False)
                 elif isinstance(data, OrderBookDeltas):
                     exchange = self._venues[data.instrument_id.venue]
-                    exchange.process_order_book_deltas(data)
+                    exchange.process_order_book_deltas(data, run_iterate=False)
                 elif isinstance(data, OrderBookDepth10):
                     exchange = self._venues[data.instrument_id.venue]
-                    exchange.process_order_book_depth10(data)
+                    exchange.process_order_book_depth10(data, run_iterate=False)
                 elif isinstance(data, QuoteTick):
                     exchange = self._venues[data.instrument_id.venue]
-                    exchange.process_quote_tick(data)
+                    exchange.process_quote_tick(data, run_iterate=False)
                 elif isinstance(data, TradeTick):
                     exchange = self._venues[data.instrument_id.venue]
-                    exchange.process_trade_tick(data)
+                    exchange.process_trade_tick(data, run_iterate=False)
                 elif isinstance(data, Bar):
                     exchange = self._venues[data.bar_type.instrument_id.venue]
                     exchange.process_bar(data)
@@ -1672,7 +1674,10 @@ cdef class BacktestEngine:
                 False,
             )
 
-        # Process events < ts_now, re-checking for newly scheduled timers after each callback
+        # Process events < ts_now, re-checking for newly scheduled timers after each callback.
+        # Settle venues when the timestamp changes (for the previous batch) and after the
+        # loop ends (for the last batch). This ensures that orders submitted by any callback
+        # at a given timestamp are settled before moving to the next timestamp.
         while ts_now > 0:
             if FORCE_STOP:
                 break
@@ -1685,6 +1690,12 @@ cdef class BacktestEngine:
                 break
 
             ts_event = handler.event.ts_event
+
+            # Settle venues for the previous timestamp batch before processing new timestamp
+            if ts_event != ts_last and ts_last != 0:
+                self._process_and_settle_venues(ts_last)
+
+            ts_last = ts_event
             set_logging_clock_static_time(ts_event)
 
             if LOGGING_PYO3:
@@ -1694,14 +1705,11 @@ cdef class BacktestEngine:
                 clock.set_time(ts_event)
 
             event = TimeEvent.from_mem_c(handler.event)
+
             raw_callback = <PyObject *>handler.callback_ptr
             callback = <object>raw_callback
             callback(event)
             time_event_handler_drop(handler)
-
-            if ts_event != ts_last:
-                ts_last = ts_event
-                self._process_and_settle_venues(ts_event)
 
             # Re-advance to capture timers scheduled by callback
             for clock in clocks:
@@ -1711,6 +1719,10 @@ cdef class BacktestEngine:
                     ts_now,
                     False,
                 )
+
+        # Settle venues for the last timestamp batch
+        if ts_last != 0:
+            self._process_and_settle_venues(ts_last)
 
         set_logging_clock_static_time(ts_now)
 
@@ -1776,10 +1788,24 @@ cdef class BacktestEngine:
             if not any(ex.has_pending_commands(ts_now) for ex in self._venues.values()):
                 break
 
+        # Iterate matching engines so newly submitted orders can fill
+        # at the current market state (same-timestamp fills)
+        for exchange in self._venues.values():
+            exchange.iterate_matching_engines(ts_now)
+
+        # Settle cascading commands from iterate (fills may trigger new orders)
+        while True:
+            for exchange in self._venues.values():
+                exchange._drain_commands(ts_now)
+
+            if not any(ex.has_pending_commands(ts_now) for ex in self._venues.values()):
+                break
+
         # Run modules and expirations once after all commands are settled
         for exchange in self._venues.values():
             for module in exchange.modules:
                 module.process(ts_now)
+
             exchange._process_instrument_expirations(ts_now)
 
     cdef void _flush_accumulator_events(self, uint64_t ts_now):
@@ -1801,6 +1827,8 @@ cdef class BacktestEngine:
                 False,
             )
 
+        # Process events <= ts_now, settling venues when the timestamp changes
+        # (for the previous batch) and after the loop ends (for the last batch).
         while True:
             if FORCE_STOP:
                 break
@@ -1813,6 +1841,12 @@ cdef class BacktestEngine:
                 break
 
             ts_event = handler.event.ts_event
+
+            # Settle venues for the previous timestamp batch before processing new timestamp
+            if ts_event != ts_last and ts_last != 0:
+                self._process_and_settle_venues(ts_last)
+
+            ts_last = ts_event
             set_logging_clock_static_time(ts_event)
 
             if LOGGING_PYO3:
@@ -1827,10 +1861,6 @@ cdef class BacktestEngine:
             callback(event)
             time_event_handler_drop(handler)
 
-            if ts_event != ts_last:
-                ts_last = ts_event
-                self._process_and_settle_venues(ts_event)
-
             # Re-advance clocks to capture chained alerts scheduled by callback
             for clock in clocks:
                 time_event_accumulator_advance_clock(
@@ -1839,6 +1869,10 @@ cdef class BacktestEngine:
                     ts_now,
                     False,
                 )
+
+        # Settle venues for the last timestamp batch
+        if ts_last != 0:
+            self._process_and_settle_venues(ts_last)
 
     cdef void _process_raw_time_event_handlers(
         self,
@@ -1860,6 +1894,8 @@ cdef class BacktestEngine:
         if not only_now:
             return
 
+        # Process events <= ts_now, settling venues when the timestamp changes
+        # (for the previous batch) and after the loop ends (for the last batch).
         while True:
             if FORCE_STOP:
                 break
@@ -1875,6 +1911,11 @@ cdef class BacktestEngine:
             if as_of_now and ts_event > ts_now:
                 break
 
+            # Settle venues for the previous timestamp batch before processing new timestamp
+            if ts_event != ts_last and ts_last != 0:
+                self._process_and_settle_venues(ts_last)
+
+            ts_last = ts_event
             set_logging_clock_static_time(ts_event)
 
             if LOGGING_PYO3:
@@ -1889,10 +1930,6 @@ cdef class BacktestEngine:
             callback(event)
             time_event_handler_drop(handler)
 
-            if ts_event != ts_last:
-                ts_last = ts_event
-                self._process_and_settle_venues(ts_event)
-
             # Re-advance to capture timers scheduled by callback
             for clock in clocks:
                 time_event_accumulator_advance_clock(
@@ -1901,6 +1938,10 @@ cdef class BacktestEngine:
                     ts_now,
                     False,
                 )
+
+        # Settle venues for the last timestamp batch
+        if ts_last != 0:
+            self._process_and_settle_venues(ts_last)
 
     def _get_log_color_code(self):
         return "\033[36m" if logging_is_colored() else ""
@@ -2770,9 +2811,11 @@ cdef class SimulatedExchange:
         self._inflight_counter: dict[uint64_t, uint64_t] = {}
 
         # For direct communication from SpreadQuoteAggregator
-        spread_quote_endpoint = f"SimulatedExchange.spread_quote.{venue}"
-        if spread_quote_endpoint not in self.msgbus._endpoints:
-            self.msgbus.register(endpoint=spread_quote_endpoint, handler=self.process_quote_tick)
+        # Uses _process_new_quote (run_iterate=False) so iterate is deferred
+        # to _process_and_settle_venues, allowing same-timestamp fills
+        new_quote_endpoint = f"SimulatedExchange.process_new_quote.{venue}"
+        if new_quote_endpoint not in self.msgbus._endpoints:
+            self.msgbus.register(endpoint=new_quote_endpoint, handler=self._process_new_quote)
 
     def __repr__(self) -> str:
         return (
@@ -3005,6 +3048,30 @@ cdef class SimulatedExchange:
         """
         return self._matching_engines.copy()
 
+    cpdef void iterate_matching_engines(self, uint64_t ts_now):
+        """
+        Iterate all matching engines for order matching.
+
+        Engines that already iterated during bar processing (OHLC walk) are
+        skipped to avoid double-iterating. Deferred trade execution cleanup
+        is performed after iterate.
+
+        Parameters
+        ----------
+        ts_now : uint64_t
+            The current UNIX timestamp (nanoseconds).
+
+        """
+        cdef OrderMatchingEngine matching_engine
+        for matching_engine in self._matching_engines.values():
+            if matching_engine._bar_iterated:
+                matching_engine._bar_iterated = False
+                continue
+
+            matching_engine.iterate(ts_now)
+            if matching_engine._needs_trade_cleanup:
+                matching_engine._cleanup_trade_execution()
+
     cpdef dict get_books(self):
         """
         Return all order books within the exchange.
@@ -3228,7 +3295,7 @@ cdef class SimulatedExchange:
 
         return key, command
 
-    cpdef void process_order_book_delta(self, OrderBookDelta delta):
+    cpdef void process_order_book_delta(self, OrderBookDelta delta, bint run_iterate=True):
         """
         Process the exchanges market for the given order book delta.
 
@@ -3236,6 +3303,8 @@ cdef class SimulatedExchange:
         ----------
         data : OrderBookDelta
             The order book delta to process.
+        run_iterate : bool, default True
+            If True, call iterate() after updating the book.
 
         """
         Condition.not_none(delta, "delta")
@@ -3253,9 +3322,9 @@ cdef class SimulatedExchange:
             self.add_instrument(instrument)
             matching_engine = self._matching_engines[delta.instrument_id]
 
-        matching_engine.process_order_book_delta(delta)
+        matching_engine.process_order_book_delta(delta, run_iterate)
 
-    cpdef void process_order_book_deltas(self, OrderBookDeltas deltas):
+    cpdef void process_order_book_deltas(self, OrderBookDeltas deltas, bint run_iterate=True):
         """
         Process the exchanges market for the given order book deltas.
 
@@ -3263,6 +3332,8 @@ cdef class SimulatedExchange:
         ----------
         data : OrderBookDeltas
             The order book deltas to process.
+        run_iterate : bool, default True
+            If True, call iterate() after updating the book.
 
         """
         Condition.not_none(deltas, "deltas")
@@ -3280,9 +3351,9 @@ cdef class SimulatedExchange:
             self.add_instrument(instrument)
             matching_engine = self._matching_engines[deltas.instrument_id]
 
-        matching_engine.process_order_book_deltas(deltas)
+        matching_engine.process_order_book_deltas(deltas, run_iterate)
 
-    cpdef void process_order_book_depth10(self, OrderBookDepth10 depth):
+    cpdef void process_order_book_depth10(self, OrderBookDepth10 depth, bint run_iterate=True):
         """
         Process the exchanges market for the given order book depth.
 
@@ -3290,6 +3361,8 @@ cdef class SimulatedExchange:
         ----------
         depth : OrderBookDepth10
             The order book depth to process.
+        run_iterate : bool, default True
+            If True, call iterate() after updating the book.
 
         """
         Condition.not_none(depth, "depth")
@@ -3307,9 +3380,9 @@ cdef class SimulatedExchange:
             self.add_instrument(instrument)
             matching_engine = self._matching_engines[depth.instrument_id]
 
-        matching_engine.process_order_book_depth10(depth)
+        matching_engine.process_order_book_depth10(depth, run_iterate)
 
-    cpdef void process_quote_tick(self, QuoteTick tick):
+    cpdef void process_quote_tick(self, QuoteTick tick, bint run_iterate=True):
         """
         Process the exchanges market for the given quote tick.
 
@@ -3319,6 +3392,8 @@ cdef class SimulatedExchange:
         ----------
         tick : QuoteTick
             The tick to process.
+        run_iterate : bool, default True
+            If True, call iterate() after updating the book.
 
         """
         Condition.not_none(tick, "tick")
@@ -3336,9 +3411,15 @@ cdef class SimulatedExchange:
             self.add_instrument(instrument)
             matching_engine = self._matching_engines[tick.instrument_id]
 
-        matching_engine.process_quote_tick(tick)
+        matching_engine.process_quote_tick(tick, run_iterate)
 
-    cpdef void process_trade_tick(self, TradeTick tick):
+    cpdef void _process_new_quote(self, QuoteTick tick):
+        # Endpoint handler for spread quotes from SpreadQuoteAggregator.
+        # Processes the quote without iterating so that iterate is deferred
+        # to _process_and_settle_venues, enabling same-timestamp fills.
+        self.process_quote_tick(tick, run_iterate=False)
+
+    cpdef void process_trade_tick(self, TradeTick tick, bint run_iterate=True):
         """
         Process the exchanges market for the given trade tick.
 
@@ -3348,6 +3429,8 @@ cdef class SimulatedExchange:
         ----------
         tick : TradeTick
             The tick to process.
+        run_iterate : bool, default True
+            If True, call iterate() and cleanup inline.
 
         """
         Condition.not_none(tick, "tick")
@@ -3365,7 +3448,7 @@ cdef class SimulatedExchange:
             self.add_instrument(instrument)
             matching_engine = self._matching_engines[tick.instrument_id]
 
-        matching_engine.process_trade_tick(tick)
+        matching_engine.process_trade_tick(tick, run_iterate)
 
     cpdef void process_bar(self, Bar bar):
         """
@@ -3562,7 +3645,15 @@ cdef class SimulatedExchange:
         cdef Instrument instrument
         cdef OrderMatchingEngine matching_engine = self._matching_engines.get(command.instrument_id)
         if matching_engine is None:
-            raise RuntimeError(f"Cannot process command: no matching engine for {command.instrument_id}")
+            # Try to get instrument from cache and add it to the exchange
+            instrument = self.cache.instrument(command.instrument_id)
+            if instrument is not None:
+                self._log.info(f"Auto-adding instrument {command.instrument_id} to exchange (no matching engine found)")
+                self.add_instrument(instrument)
+                matching_engine = self._matching_engines.get(command.instrument_id)
+
+            if matching_engine is None:
+                raise RuntimeError(f"Cannot process command: no matching engine for {command.instrument_id}")
 
         cdef:
             Order order
@@ -3843,6 +3934,9 @@ cdef class OrderMatchingEngine:
             fill_market_order=self.fill_market_order,
             fill_limit_order=self.fill_limit_order,
         )
+        if self._fill_model is not None:
+            self._core.set_fill_limit_order_unmatched(self._fill_unmatched_limit_order)
+
         self._price_prec = instrument.price_precision
         self._size_prec = instrument.size_precision
 
@@ -3863,6 +3957,14 @@ cdef class OrderMatchingEngine:
         self._position_count = 0
         self._order_count = 0
         self._execution_count = 0
+
+        # Deferred iterate state
+        self._bar_iterated = False
+        self._needs_trade_cleanup = False
+        self._deferred_aggressor_side = AggressorSide.NO_AGGRESSOR
+        self._deferred_trade_price_raw = 0
+        self._deferred_original_bid = 0
+        self._deferred_original_ask = 0
 
     def __repr__(self) -> str:
         return (
@@ -3901,6 +4003,13 @@ cdef class OrderMatchingEngine:
         self._expiration_processed = False
         self._instrument_close = None
 
+        self._bar_iterated = False
+        self._needs_trade_cleanup = False
+        self._deferred_aggressor_side = AggressorSide.NO_AGGRESSOR
+        self._deferred_trade_price_raw = 0
+        self._deferred_original_bid = 0
+        self._deferred_original_ask = 0
+
         self._log.info(f"Reset OrderMatchingEngine {self.instrument.id}")
 
     cpdef void set_fill_model(self, FillModel fill_model):
@@ -3916,6 +4025,7 @@ cdef class OrderMatchingEngine:
         Condition.not_none(fill_model, "fill_model")
 
         self._fill_model = fill_model
+        self._core.set_fill_limit_order_unmatched(self._fill_unmatched_limit_order)
 
         self._log.debug(f"Changed `FillModel` to {self._fill_model}")
 
@@ -4011,7 +4121,7 @@ cdef class OrderMatchingEngine:
 
 # -- DATA PROCESSING ------------------------------------------------------------------------------
 
-    cpdef void process_order_book_delta(self, OrderBookDelta delta):
+    cpdef void process_order_book_delta(self, OrderBookDelta delta, bint run_iterate=True):
         """
         Process the exchanges market for the given order book delta.
 
@@ -4019,6 +4129,8 @@ cdef class OrderMatchingEngine:
         ----------
         delta : OrderBookDelta
             The order book delta to process.
+        run_iterate : bool, default True
+            If True, call iterate() after updating the book.
 
         Raises
         ------
@@ -4073,9 +4185,13 @@ cdef class OrderMatchingEngine:
 
         self._book.apply_delta(delta)
 
-        self.iterate(delta.ts_init)
+        if run_iterate:
+            self.iterate(delta.ts_init)
+        else:
+            # Sync core bid/ask from book so process_order sees current market
+            self._sync_core_from_book()
 
-    cpdef void process_order_book_deltas(self, OrderBookDeltas deltas):
+    cpdef void process_order_book_deltas(self, OrderBookDeltas deltas, bint run_iterate=True):
         """
         Process the exchanges market for the given order book deltas.
 
@@ -4083,6 +4199,8 @@ cdef class OrderMatchingEngine:
         ----------
         delta : OrderBookDeltas
             The order book deltas to process.
+        run_iterate : bool, default True
+            If True, call iterate() after updating the book.
 
         Raises
         ------
@@ -4138,9 +4256,12 @@ cdef class OrderMatchingEngine:
 
         self._book.apply_deltas(deltas)
 
-        self.iterate(deltas.ts_init)
+        if run_iterate:
+            self.iterate(deltas.ts_init)
+        else:
+            self._sync_core_from_book()
 
-    cpdef void process_order_book_depth10(self, OrderBookDepth10 depth):
+    cpdef void process_order_book_depth10(self, OrderBookDepth10 depth, bint run_iterate=True):
         """
         Process the exchanges market for the given order book depth.
 
@@ -4148,6 +4269,8 @@ cdef class OrderMatchingEngine:
         ----------
         depth : OrderBookDepth10
             The order book depth to process.
+        run_iterate : bool, default True
+            If True, call iterate() after updating the book.
 
         Raises
         ------
@@ -4203,9 +4326,12 @@ cdef class OrderMatchingEngine:
 
         self._book.apply_depth(depth)
 
-        self.iterate(depth.ts_init)
+        if run_iterate:
+            self.iterate(depth.ts_init)
+        else:
+            self._sync_core_from_book()
 
-    cpdef void process_quote_tick(self, QuoteTick tick):
+    cpdef void process_quote_tick(self, QuoteTick tick, bint run_iterate=True):
         """
         Process the exchanges market for the given quote tick.
 
@@ -4215,6 +4341,8 @@ cdef class OrderMatchingEngine:
         ----------
         tick : QuoteTick
             The tick to process.
+        run_iterate : bool, default True
+            If True, call iterate() after updating the book.
 
         Raises
         ------
@@ -4250,9 +4378,12 @@ cdef class OrderMatchingEngine:
         if self.book_type == BookType.L1_MBP:
             self._book.update_quote_tick(tick)
 
-        self.iterate(tick.ts_init)
+        if run_iterate:
+            self.iterate(tick.ts_init)
+        else:
+            self._sync_core_from_book()
 
-    cpdef void process_trade_tick(self, TradeTick tick):
+    cpdef void process_trade_tick(self, TradeTick tick, bint run_iterate=True):
         """
         Process the exchanges market for the given trade tick.
 
@@ -4267,6 +4398,9 @@ cdef class OrderMatchingEngine:
         ----------
         tick : TradeTick
             The tick to process.
+        run_iterate : bool, default True
+            If True, call iterate() and cleanup inline. If False, defer iterate
+            and cleanup (set _needs_trade_cleanup for later).
 
         Raises
         ------
@@ -4362,18 +4496,42 @@ cdef class OrderMatchingEngine:
         if self._queue_position:
             self._decrement_queue_on_trade(price_raw, tick._mem.size.raw, aggressor_side)
 
-        self.iterate(tick.ts_init, aggressor_side)
+        # Store state for cleanup (used by both immediate and deferred paths)
+        self._deferred_aggressor_side = aggressor_side
+        self._deferred_trade_price_raw = price_raw
+        self._deferred_original_bid = original_bid
+        self._deferred_original_ask = original_ask
 
+        if run_iterate:
+            self.iterate(tick.ts_init, aggressor_side)
+            self._cleanup_trade_execution()
+        else:
+            self._needs_trade_cleanup = True
+
+    cdef void _sync_core_from_book(self):
+        # Sync core bid/ask from book so process_order sees current market
+        # (same logic as the beginning of iterate when not in trade execution mode)
+        best_bid = self._book.best_bid_price()
+        best_ask = self._book.best_ask_price()
+        if best_bid is not None:
+            self._core.set_bid_raw(best_bid.raw)
+
+        if best_ask is not None:
+            self._core.set_ask_raw(best_ask.raw)
+
+    cdef void _cleanup_trade_execution(self):
+        # Restore transient bid/ask overrides and clear trade execution state
         self._last_trade_size = None
         self._trade_consumption = 0
+        if self._deferred_aggressor_side == AggressorSide.SELLER and self._deferred_trade_price_raw < self._deferred_original_ask:
+            self._core.set_ask_raw(self._deferred_original_ask)
+        elif self._deferred_aggressor_side == AggressorSide.BUYER and self._deferred_trade_price_raw > self._deferred_original_bid:
+            self._core.set_bid_raw(self._deferred_original_bid)
+        elif self._deferred_aggressor_side == AggressorSide.NO_AGGRESSOR:
+            self._core.set_bid_raw(self._deferred_original_bid)
+            self._core.set_ask_raw(self._deferred_original_ask)
 
-        if aggressor_side == AggressorSide.SELLER and price_raw < original_ask:
-            self._core.set_ask_raw(original_ask)
-        elif aggressor_side == AggressorSide.BUYER and price_raw > original_bid:
-            self._core.set_bid_raw(original_bid)
-        elif aggressor_side == AggressorSide.NO_AGGRESSOR:
-            self._core.set_bid_raw(original_bid)
-            self._core.set_ask_raw(original_ask)
+        self._needs_trade_cleanup = False
 
     cpdef void process_bar(self, Bar bar):
         """
@@ -4462,6 +4620,8 @@ cdef class OrderMatchingEngine:
             raise RuntimeError(  # pragma: no cover (design-time error)
                 f"invalid `PriceType`, was {price_type}",  # pragma: no cover
             )
+
+        self._bar_iterated = True
 
     cpdef void process_status(self, MarketStatusAction status):
         """
@@ -6070,6 +6230,13 @@ cdef class OrderMatchingEngine:
             venue_position_id=venue_position_id,
             position=position,
         )
+
+    cpdef void _fill_unmatched_limit_order(self, Order order):
+        # Callback for limit orders not matched by standard price comparison.
+        # Delegates to the fill model for potential off-market matching
+        # (e.g. orders inside the bid-ask spread).
+        order.liquidity_side = LiquiditySide.MAKER
+        self.fill_limit_order(order)
 
     cdef list[tuple[Price, Quantity]] determine_limit_fills_with_simulation(self, Order order):
         """

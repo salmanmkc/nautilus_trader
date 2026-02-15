@@ -313,14 +313,16 @@ cdef class SimulatedExchange:
     cpdef bint has_pending_commands(self, uint64_t ts_now)
     cdef void _drain_commands(self, uint64_t ts_now)
     cpdef void send(self, TradingCommand command)
-    cpdef void process_order_book_delta(self, OrderBookDelta delta)
-    cpdef void process_order_book_deltas(self, OrderBookDeltas deltas)
-    cpdef void process_order_book_depth10(self, OrderBookDepth10 depth)
-    cpdef void process_quote_tick(self, QuoteTick tick)
-    cpdef void process_trade_tick(self, TradeTick tick)
+    cpdef void process_order_book_delta(self, OrderBookDelta delta, bint run_iterate=*)
+    cpdef void process_order_book_deltas(self, OrderBookDeltas deltas, bint run_iterate=*)
+    cpdef void process_order_book_depth10(self, OrderBookDepth10 depth, bint run_iterate=*)
+    cpdef void process_quote_tick(self, QuoteTick tick, bint run_iterate=*)
+    cpdef void _process_new_quote(self, QuoteTick tick)
+    cpdef void process_trade_tick(self, TradeTick tick, bint run_iterate=*)
     cpdef void process_bar(self, Bar bar)
     cpdef void process_instrument_close(self, InstrumentClose close)
     cpdef void process_instrument_status(self, InstrumentStatus data)
+    cpdef void iterate_matching_engines(self, uint64_t ts_now)
     cpdef void process(self, uint64_t ts_now)
     cpdef void reset(self)
 
@@ -422,6 +424,13 @@ cdef class OrderMatchingEngine:
     cdef int _order_count
     cdef int _execution_count
 
+    cdef bint _bar_iterated
+    cdef bint _needs_trade_cleanup
+    cdef AggressorSide _deferred_aggressor_side
+    cdef PriceRaw _deferred_trade_price_raw
+    cdef PriceRaw _deferred_original_bid
+    cdef PriceRaw _deferred_original_ask
+
     cpdef void reset(self)
     cpdef void set_fill_model(self, FillModel fill_model)
     cpdef void update_instrument(self, Instrument instrument)
@@ -438,11 +447,13 @@ cdef class OrderMatchingEngine:
 
 # -- DATA PROCESSING ------------------------------------------------------------------------------
 
-    cpdef void process_order_book_delta(self, OrderBookDelta delta)
-    cpdef void process_order_book_deltas(self, OrderBookDeltas deltas)
-    cpdef void process_order_book_depth10(self, OrderBookDepth10 depth)
-    cpdef void process_quote_tick(self, QuoteTick tick)
-    cpdef void process_trade_tick(self, TradeTick tick)
+    cpdef void process_order_book_delta(self, OrderBookDelta delta, bint run_iterate=*)
+    cpdef void process_order_book_deltas(self, OrderBookDeltas deltas, bint run_iterate=*)
+    cpdef void process_order_book_depth10(self, OrderBookDepth10 depth, bint run_iterate=*)
+    cpdef void process_quote_tick(self, QuoteTick tick, bint run_iterate=*)
+    cpdef void process_trade_tick(self, TradeTick tick, bint run_iterate=*)
+    cdef void _sync_core_from_book(self)
+    cdef void _cleanup_trade_execution(self)
     cpdef void process_bar(self, Bar bar)
     cpdef void process_status(self, MarketStatusAction status)
     cpdef void process_instrument_close(self, InstrumentClose close)
@@ -508,6 +519,7 @@ cdef class OrderMatchingEngine:
     cdef Quantity determine_trade_fill_qty(self, Order order)
     cpdef void fill_market_order(self, Order order)
     cpdef void fill_limit_order(self, Order order)
+    cpdef void _fill_unmatched_limit_order(self, Order order)
     cdef void _trail_stop_order(self, Order order)
 
     cdef void _snapshot_queue_position(self, Order order, Price price)
