@@ -66,7 +66,7 @@ jobs:
 
       - name: Checkout repository
         # https://github.com/actions/checkout
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -128,7 +128,7 @@ jobs:
       #     touch "/tmp/digests/nautilus_trader/${digest#sha256:}"
       #
       # - name: Upload digest
-      #   uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      #   uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
       #   with:
       #     name: digests-nautilus_trader-test-${{ strategy.job-index }}
       #     path: /tmp/digests/nautilus_trader/*
@@ -180,7 +180,7 @@ jobs:
       #     touch "/tmp/digests/jupyterlab/${digest#sha256:}"
       #
       # - name: Upload jupyterlab digest
-      #   uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      #   uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
       #   with:
       #     name: digests-jupyterlab-test-${{ strategy.job-index }}
       #     path: /tmp/digests/jupyterlab/*
@@ -200,7 +200,7 @@ jobs:
   #   needs: test-docker-build
   #   steps:
   #     - name: Download digests
-  #       uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+  #       uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
   #       with:
   #         path: /tmp/digests/nautilus_trader
   #         pattern: digests-nautilus_trader-test-*
@@ -235,7 +235,7 @@ jobs:
   #   needs: merge-nautilus-trader-test
   #   steps:
   #     - name: Download digests
-  #       uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+  #       uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
   #       with:
   #         path: /tmp/digests/jupyterlab
   #         pattern: digests-jupyterlab-test-*
@@ -322,7 +322,7 @@ jobs:
 
       - name: Checkout repository
         # https://github.com/actions/checkout
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -500,7 +500,7 @@ jobs:
 
       - name: Checkout repository
         # https://github.com/actions/checkout
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
           fetch-depth: 1
