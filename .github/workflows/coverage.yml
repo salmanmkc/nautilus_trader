@@ -34,7 +34,7 @@ jobs:
     # yamllint enable rule:line-length
     steps:
       # https://github.com/step-security/harden-runner
-      - uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.14.0
+      - uses: step-security/harden-runner@5ef0c079ce82195b2a36a210272d6b661572d83e  # v2.14.2
         with:
           egress-policy: audit
 
@@ -71,7 +71,7 @@ jobs:
       #   run: bash scripts/test-coverage.sh
 
       # - name: Upload coverage report
-      #   uses: codecov/codecov-action@v4
+      #   uses: codecov/codecov-action@v5
       #   with:
       #     # fail_ci_if_error: true  # leave commented until flakiness improves
       #     token: ${{ secrets.CODECOV_TOKEN }}
